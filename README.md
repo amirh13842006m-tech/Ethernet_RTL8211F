@@ -86,7 +86,17 @@ flowchart LR
 - **Design Under Test**: `eth_stage6_hw_udp_top` (Full UDP Echo + ARP + ICMP Ping stack)
 - **Host Benchmark Script**: [`test.py`](test.py) (direct Gigabit Ethernet link, Host `192.168.1.10` ↔ FPGA `192.168.1.50:5000`)
 
-### Gigabit Full-Duplex Throughput Result (Real Hardware)
+### Hardware Benchmark Results (`test.py` on Real Hardware)
+
+![Hardware UDP Verification & Gigabit Full-Duplex Benchmark Output](image/hardware_benchmark_results.png)
+
+| Test Suite | Configuration | Result |
+| :--- | :--- | :--- |
+| **[1] Boundary & Padding Strip** | 14 sizes (`1 B` .. `1472 B`) | **PASS** — exact length & bit match on all 14 sizes |
+| **[2] RGMII DDR Pattern Integrity** | 7 worst-case patterns (`0x00`, `0xFF`, `0x55`, `0xAA`, `0x55AA`, `00..FF`, PRNG) × 50 pkts (`1472 B`) | **PASS** — **0 bit errors** across 350 frames |
+| **[3] RTT Latency Distribution** | 1,000 × `64 B` UDP echo round-trips (OS socket ↔ FPGA ↔ OS socket) | **min `29.8 µs`** \| **median `49.9 µs`** \| **p99 `172.0 µs`** \| max `558.1 µs` |
+| **[4a] Full-Duplex Burst (512 B)** | 20,000 × `512 B` unpaced (MAX BLAST) | **0 lost (`0.00%`)**, 0 bit errors, 0 out-of-order — **TX `379.2 Mbps` / RX `379.0 Mbps` / Combined `758.1 Mbps`** |
+| **[4b] Full-Duplex Burst (1472 B)** | 20,000 × `1472 B` unpaced (MAX BLAST) | **0 lost (`0.00%`)**, 0 bit errors, 0 out-of-order — **TX `1063.7 Mbps` / RX `956.4 Mbps` / Combined `1912.7 Mbps`** |
 
 ```text
 === [4] Dual-Thread Throughput: 20000 x 1472B | MAX BLAST (no pacing) ===
@@ -95,11 +105,11 @@ flowchart LR
   TX Rate: 1063.7 Mbps | RX Rate: 956.4 Mbps | Combined: 1912.7 Mbps
 ```
 
-> **Note**: In `1472 B` UDP payload mode (`1518 B` Ethernet frame on the wire + preamble/SFD/IFG = `1538 B`), theoretical Gigabit Ethernet UDP payload wire ceiling is ~`957.1 Mbps` per direction (`1914.2 Mbps` full duplex). Measuring **`956.4 Mbps RX`** / **`1912.7 Mbps combined`** with **0.00% packet loss** and **0 bit errors** confirms true full-duplex line-rate operation.
+> **Note**: In `1472 B` UDP payload mode (`1518 B` Ethernet frame + preamble/SFD/IFG = `1538 B` on wire), the theoretical Gigabit Ethernet UDP payload ceiling is ~`957.1 Mbps` per direction (`1914.2 Mbps` full duplex). Sustaining **`956.4 Mbps RX`** / **`1912.7 Mbps combined`** with **0.00% packet loss** and **0 bit errors** confirms true full-duplex line-rate operation.
 
 ### Resource Utilization & Timing Closure (`xc7z020clg400-1`)
 
-![Vivado 2025 Synthesis & Implementation Timing and Utilization Summary](image/image.png)
+![Vivado 2025 Synthesis & Implementation Timing and Utilization Summary](image/vivado_timing_utilization.png)
 
 | Stage (Vivado 2025) | WNS (ns) | TNS (ns) | WHS (ns) | THS (ns) | Failed Routes | Total Power (W) | LUT | FF | BRAM | DSP |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -107,6 +117,13 @@ flowchart LR
 | **Implementation (with Vivado ILA Debug Hub)** | **+0.278** | **0.000** | **+0.018** | **0.000** | **0** | **0.356** | 9,647 | 15,079 | 6.0 | 0 |
 
 > The implementation row includes the on-chip `ila_0` (15-probe Vivado ILA + Debug Hub) instantiated inside `eth_stage6_hw_udp_top.vhd` for hardware bring-up. Removing `ila_0` for production builds brings implemented utilization down to the ~`1.3k LUT / 1.4k FF / 1.5–4.5 BRAM` core footprint (depending on `G_RX_FIFO_ADDR_W`).
+
+### On-Chip Power Analysis (`xc7z020clg400-1`)
+
+![Vivado 2025 Post-Implementation On-Chip Power Summary](image/vivado_power_report.png)
+
+- **Total On-Chip Power**: **`0.356 W`** (**Dynamic**: `0.246 W` [69%] — MMCM `0.107 W`, Clocks `0.077 W`, I/O `0.024 W`, Signals `0.017 W`, Logic `0.016 W`, BRAM `0.004 W`; **Device Static**: `0.110 W` [31%])
+- **Junction Temperature**: **`29.1 °C`** (`55.9 °C` thermal margin at `25.0 °C` ambient)
 
 ---
 
@@ -119,7 +136,9 @@ Ethernet_RTL8211F/
 ├── .gitignore                                 # Vivado / Python / IDE ignore rules
 ├── test.py                                    # Hardware UDP validation & Gigabit benchmark suite
 ├── image/
-│   └── image.png                              # Vivado 2025 timing & resource summary screenshot
+│   ├── hardware_benchmark_results.png         # Hardware Python stress-test & throughput output
+│   ├── vivado_timing_utilization.png          # Vivado 2025 synthesis/implementation timing & LUT/FF/BRAM
+│   └── vivado_power_report.png                # Vivado 2025 post-implementation power report (0.356 W)
 └── vivado/
     ├── src/
     │   ├── rtl8211f_udp_core.vhd              # ★ Production reusable top-level IP core
@@ -152,10 +171,9 @@ Ethernet_RTL8211F/
     │   ├── tb_rgmii_if_top.vhd                # Self-checking TB: Block 3 (RXDLY=0 & RXDLY=1)
     │   ├── tb_eth_mac_top.vhd                 # Self-checking TB: Block 4 (CRC-32, padding, 1G/100M)
     │   ├── tb_eth_stage5_system.vhd           # Self-checking TB: Async CDC + ARP + ICMP Ping
-    │   ├── tb_eth_stage6_udp.vhd              # Self-checking TB: Full UDP Echo + Arbiter + ARP
-    │   └── tb_eth_sincos_udp.vhd              # Extended application-level UDP streaming TB
+    │   └── tb_eth_stage6_udp.vhd              # Self-checking TB: Full UDP Echo + Arbiter + ARP
     ├── constrs/
-    │   └── rtl8211f_timing_template.xdc       # Reusable timing & RGMII I/O constraints template
+    │   └── xc7z020_rtl8211f_rgmii.xdc         # Verified Zynq-7020 pinout & RGMII/CDC timing constraints
     └── scripts/
         └── add_rtl8211f_core.tcl              # One-command Vivado Tcl source import script
 ```
@@ -297,7 +315,7 @@ u_eth_udp_core : entity work.rtl8211f_udp_core
 
 ### Step 4: Constraints (`XDC`)
 
-Copy [`vivado/constrs/rtl8211f_timing_template.xdc`](vivado/constrs/rtl8211f_timing_template.xdc), uncomment the board pinout block, and map your FPGA pins + bank `IOSTANDARD` (`LVCMOS33` / `LVCMOS25` / `LVCMOS18`).
+Add [`vivado/constrs/xc7z020_rtl8211f_rgmii.xdc`](vivado/constrs/xc7z020_rtl8211f_rgmii.xdc) to your Vivado project. It includes the verified `xc7z020clg400-1` board pin assignments, `clk_phy_rxc` 8.000 ns clock constraint, `SLEW FAST` on RGMII TX pins, asynchronous CDC clock groups, and management/LED false paths. When porting to another board, simply update the `PACKAGE_PIN` and `IOSTANDARD` entries.
 
 ---
 
